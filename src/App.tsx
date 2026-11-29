@@ -4,6 +4,7 @@ import { DESTINATION_ID } from './data/nodes';
 import { findRoutesToPerne } from './utils/pathfinding';
 import {
   setSoundEnabled,
+  unlockAudio,
   playThemeToggle,
   playLandmarkSound,
   playRouteSwitch,
@@ -24,6 +25,17 @@ export const App: React.FC = () => {
   useEffect(() => {
     setSoundEnabled(soundOn);
   }, [soundOn]);
+
+  // Unlock Web Audio on the very first user gesture (required by iOS Safari & Chrome)
+  useEffect(() => {
+    const onFirstGesture = () => unlockAudio();
+    window.addEventListener('pointerdown', onFirstGesture, { passive: true });
+    window.addEventListener('touchstart', onFirstGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('touchstart', onFirstGesture);
+    };
+  }, []);
 
   const routes = useMemo(() => {
     if (!activeNodeId || activeNodeId === DESTINATION_ID) return [];
