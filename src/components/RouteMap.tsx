@@ -54,6 +54,15 @@ export const RouteMap: React.FC<RouteMapProps> = ({
   const [jumpTick, setJumpTick] = useState<{ id: string; key: number } | null>(null);
 
   const dragRef = useRef<{ startX: number; startY: number; camX: number; camY: number } | null>(null);
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{
+    dist: number;
+    midX: number;
+    midY: number;
+    camX: number;
+    camY: number;
+    scale: number;
+  } | null>(null);
   const didDragRef = useRef(false);
 
   const activeNode = activeNodeId ? NODES_BY_ID[activeNodeId] : null;
@@ -64,15 +73,23 @@ export const RouteMap: React.FC<RouteMapProps> = ({
   const activeEdgeSet = new Set(activeRoute?.edgeIds ?? []);
   const hasRoute = Boolean(activeRoute && activeRoute.edgeIds.length > 0);
 
+  const getMinScale = useCallback(() => {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const fit = Math.min((vw - 16) / WORLD_W, (vh - 100) / WORLD_H);
+    return Math.max(0.12, Math.min(0.32, fit * 0.88));
+  }, []);
+
   const computeFitCamera = useCallback((): Camera => {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const padX = vw < 720 ? 24 : 56;
-    const padY = vw < 720 ? 80 : 72;
-    const scale = Math.min((vw - padX) / WORLD_W, (vh - padY) / WORLD_H, 1.0);
-    const clamped = Math.max(0.32, Math.min(scale, 1.05));
+    const isMobile = vw < 720;
+    const padX = isMobile ? 16 : 56;
+    const padY = isMobile ? 110 : 72;
+    const rawScale = Math.min((vw - padX) / WORLD_W, (vh - padY) / WORLD_H, 1.0);
+    const clamped = Math.max(0.13, Math.min(rawScale, 1.05));
     const x = (vw - WORLD_W * clamped) / 2;
-    const y = (vh - WORLD_H * clamped) / 2 + 12;
+    const y = (vh - WORLD_H * clamped) / 2 + (isMobile ? 16 : 12);
     return { x, y, scale: clamped };
   }, []);
 
@@ -108,24 +125,51 @@ export const RouteMap: React.FC<RouteMapProps> = ({
     });
   }, [destinationNode]);
 
-  const zoomAtCenter = useCallback((factor: number) => {
-    setHasInteracted(true);
-    playZoomTick(factor > 1);
-    setCamera((prev) => {
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const nextScale = Math.min(2.1, Math.max(0.35, Number((prev.scale * factor).toFixed(3))));
-      const ratio = nextScale / prev.scale;
-      return {
-        scale: nextScale,
-        x: vw / 2 - (vw / 2 - prev.x) * ratio,
-        y: vh / 2 - (vh / 2 - prev.y) * ratio,
-      };
-    });
-  }, []);
+  const zoomAtCenter = useCallback(
+    (factor: number) => {
+      setHasInteracted(true);
+      playZoomTick(factor > 1);
+      const minScale = getMinScale();
+      setCamera((prev) => {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const nextScale = Math.min(2.2, Math.max(minScale, Number((prev.scale * factor).toFixed(3))));
+        const ratio = nextScale / prev.scale;
+        return {
+          scale: nextScale,
+          x: vw / 2 - (vw / 2 - prev.x) * ratio,
+          y: vh / 2 - (vh / 2 - prev.y) * ratio,
+        };
+      });
+    },
+    [getMinScale],
+  );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button, a, .place-sheet')) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 2) {
+      // Begin two-finger pinch-to-zoom
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      pinchRef.current = {
+        dist: Math.max(10, dist),
+        midX,
+        midY,
+        camX: camera.x,
+        camY: camera.y,
+        scale: camera.scale,
+      };
+      dragRef.current = null;
+      setIsDragging(true);
+      didDragRef.current = true;
+      setHasInteracted(true);
+      return;
+    }
+
     setIsDragging(true);
     didDragRef.current = false;
     dragRef.current = {
@@ -137,6 +181,28 @@ export const RouteMap: React.FC<RouteMapProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!pointersRef.current.has(e.pointerId)) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 2 && pinchRef.current) {
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      const minScale = getMinScale();
+      const nextScale = Math.min(
+        2.2,
+        Math.max(minScale, pinchRef.current.scale * (dist / pinchRef.current.dist)),
+      );
+      const ratio = nextScale / pinchRef.current.scale;
+      setCamera({
+        scale: nextScale,
+        x: midX - (pinchRef.current.midX - pinchRef.current.camX) * ratio,
+        y: midY - (pinchRef.current.midY - pinchRef.current.camY) * ratio,
+      });
+      return;
+    }
+
     if (!isDragging || !dragRef.current) return;
     const dx = e.clientX - dragRef.current.startX;
     const dy = e.clientY - dragRef.current.startY;
@@ -151,10 +217,54 @@ export const RouteMap: React.FC<RouteMapProps> = ({
     }));
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) {
+      pinchRef.current = null;
+    }
+    if (pointersRef.current.size === 1) {
+      const remaining = Array.from(pointersRef.current.values())[0];
+      dragRef.current = {
+        startX: remaining.x,
+        startY: remaining.y,
+        camX: camera.x,
+        camY: camera.y,
+      };
+      return;
+    }
     setIsDragging(false);
     dragRef.current = null;
+    // Reset didDragRef on the next frame so it only suppresses the immediate
+    // synthetic click after a real drag and never blocks subsequent landmark taps.
+    if (didDragRef.current) {
+      requestAnimationFrame(() => {
+        didDragRef.current = false;
+      });
+    }
   };
+
+  // Safety net: clear any stale touch/pointer state if pointer is released outside viewport
+  useEffect(() => {
+    const clearStalePointers = (e: PointerEvent) => {
+      if (pointersRef.current.has(e.pointerId)) {
+        pointersRef.current.delete(e.pointerId);
+        if (pointersRef.current.size < 2) pinchRef.current = null;
+        if (pointersRef.current.size === 0) {
+          setIsDragging(false);
+          dragRef.current = null;
+          requestAnimationFrame(() => {
+            didDragRef.current = false;
+          });
+        }
+      }
+    };
+    window.addEventListener('pointerup', clearStalePointers);
+    window.addEventListener('pointercancel', clearStalePointers);
+    return () => {
+      window.removeEventListener('pointerup', clearStalePointers);
+      window.removeEventListener('pointercancel', clearStalePointers);
+    };
+  }, []);
 
   useEffect(() => {
     const el = viewportRef.current;
@@ -163,8 +273,9 @@ export const RouteMap: React.FC<RouteMapProps> = ({
       e.preventDefault();
       setHasInteracted(true);
       const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      const minScale = getMinScale();
       setCamera((prev) => {
-        const nextScale = Math.min(2.1, Math.max(0.35, Number((prev.scale * factor).toFixed(3))));
+        const nextScale = Math.min(2.2, Math.max(minScale, Number((prev.scale * factor).toFixed(3))));
         const ratio = nextScale / prev.scale;
         return {
           scale: nextScale,
@@ -175,7 +286,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, []);
+  }, [getMinScale]);
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (didDragRef.current) return;
@@ -185,12 +296,12 @@ export const RouteMap: React.FC<RouteMapProps> = ({
 
   const handleLandmarkClick = (nodeId: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (didDragRef.current) return;
+    didDragRef.current = false;
     setHasInteracted(true);
     onSelectNode(nodeId === activeNodeId ? null : nodeId);
   };
 
-  const iconScale = Math.max(0.84, Math.min(1.22, 0.92 / Math.pow(camera.scale, 0.25)));
+  const iconScale = Math.max(0.84, Math.min(1.42, 0.9 / Math.pow(camera.scale, 0.24)));
 
   const googleMapsUrl =
     activeNode && activeNode.id !== DESTINATION_ID
@@ -205,6 +316,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
         onPointerLeave={handlePointerUp}
         onClick={handleCanvasClick}
       >
