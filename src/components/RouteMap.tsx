@@ -27,6 +27,7 @@ import { playZoomTick, playLandmarkSound } from '../utils/sounds';
 import {
   type Camera,
   type Size,
+  BOTTOM_SHEET_QUERY,
   COMPACT_QUERY,
   clampCamera,
   homeCamera,
@@ -187,7 +188,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
     }
     const { w, h } = sizeRef.current;
     const sheet = sheetRef.current;
-    const sideSheet = w > h;
+    const sideSheet = !window.matchMedia(BOTTOM_SHEET_QUERY).matches;
     const bar = viewportRef.current?.parentElement?.querySelector('.map-topbar');
     const controls = controlsRef.current?.getBoundingClientRect();
     const sheetRight = (sheet?.offsetLeft ?? 0) + (sheet?.offsetWidth ?? 0);
@@ -261,7 +262,8 @@ export const RouteMap: React.FC<RouteMapProps> = ({
     playLandmarkSound(DESTINATION_ID);
     const { w, h } = sizeRef.current;
     const scale = compact ? 0.86 : 1.08;
-    const sheetSpace = compact && activeNodeId && h > w ? sheetHeight : 0;
+    const bottomSheet = window.matchMedia(BOTTOM_SHEET_QUERY).matches;
+    const sheetSpace = compact && activeNodeId && bottomSheet ? sheetHeight : 0;
     moveCamera(
       {
         x: w * 0.5 - (destinationNode.x + 80) * scale,
@@ -348,7 +350,11 @@ export const RouteMap: React.FC<RouteMapProps> = ({
 
     if (!didDragRef.current) {
       const slop = e.pointerType === 'mouse' ? MOUSE_SLOP : TOUCH_SLOP;
-      if (Math.hypot(a.x - start.x, a.y - start.y) < slop) return;
+      const dx = Math.abs(a.x - start.x);
+      const dy = Math.abs(a.y - start.y);
+      if (Math.hypot(dx, dy) < slop) return;
+      // On the contact page a one-finger vertical swipe scrolls that page
+      if (embedded && e.pointerType === 'touch' && dy > dx) return;
       didDragRef.current = true;
       setIsDragging(true);
       markUserMove();
@@ -394,6 +400,22 @@ export const RouteMap: React.FC<RouteMapProps> = ({
     document.addEventListener('gesturestart', prevent, { passive: false });
     return () => document.removeEventListener('gesturestart', prevent);
   }, []);
+
+  // On the contact page touch-action is pan-y, so one finger can scroll that page.
+  // Two fingers must always reach the map, or the browser scrolls instead of zooming.
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || !embedded) return;
+    const keepPinch = (e: TouchEvent) => {
+      if (e.touches.length > 1 && e.cancelable) e.preventDefault();
+    };
+    el.addEventListener('touchstart', keepPinch, { passive: false });
+    el.addEventListener('touchmove', keepPinch, { passive: false });
+    return () => {
+      el.removeEventListener('touchstart', keepPinch);
+      el.removeEventListener('touchmove', keepPinch);
+    };
+  }, [embedded]);
 
   const selectNode = (nodeId: string) => {
     setHasInteracted(true);
@@ -803,7 +825,9 @@ export const RouteMap: React.FC<RouteMapProps> = ({
       {/* Bottom-Center Floating Hint Pill */}
       <div className={`map-hint ${hasInteracted ? 'is-hidden' : ''}`} aria-live="polite">
         {embedded
-          ? 'Click any place for its route · Ctrl or ⌘ + scroll to zoom'
+          ? window.matchMedia('(pointer: coarse)').matches
+            ? 'Tap a place for its route · Use two fingers to zoom and move'
+            : 'Click any place for its route · Ctrl or ⌘ + scroll to zoom'
           : compact
             ? 'Tap a place for its route · Drag and pinch to explore'
             : 'Tap any place to see distance & possible routes to Perne Kshetra'}

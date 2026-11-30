@@ -14,6 +14,10 @@ export interface Size {
 /** Phones in either orientation. Must match the compact media query in index.css. */
 export const COMPACT_QUERY = '(max-width: 720px), (max-height: 500px)';
 
+/** Place sheet at the bottom, not at the side. Must match the media query in index.css. */
+export const BOTTOM_SHEET_QUERY =
+  '(max-width: 720px) and (orientation: portrait), (max-width: 720px) and (min-height: 501px)';
+
 /** Smallest on-screen size of one landmark CSS px on phones (14.4px label -> about 11px) */
 const COMPACT_UNIT = 0.78;
 
@@ -40,7 +44,8 @@ export function clampCamera(cam: Camera, { w, h }: Size): Camera {
   };
   return {
     scale: cam.scale,
-    x: limit(cam.x, w, WORLD_W * cam.scale, w * 0.5),
+    // Enough room to show a route beside the side sheet
+    x: limit(cam.x, w, WORLD_W * cam.scale, Math.max(w * 0.5, Math.min(460, w - 150))),
     y: limit(cam.y, h, WORLD_H * cam.scale, h * 0.5),
   };
 }

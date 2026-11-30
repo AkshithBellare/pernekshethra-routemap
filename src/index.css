@@ -113,6 +113,10 @@ body,
   overscroll-behavior: auto;
 }
 
+:root[data-embedded] .map-viewport {
+  touch-action: pan-y;
+}
+
 .app-fullscreen {
   position: relative;
   width: 100%;
@@ -924,7 +928,8 @@ body,
   }
 }
 
-@media (max-width: 720px) and (orientation: portrait) {
+/* Same query as BOTTOM_SHEET_QUERY in camera.ts */
+@media (max-width: 720px) and (orientation: portrait), (max-width: 720px) and (min-height: 501px) {
   .place-sheet {
     left: 0;
     right: 0;

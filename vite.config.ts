@@ -1,21 +1,11 @@
 import { defineConfig, type HtmlTagDescriptor, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
-const PAGE_URL = 'https://pernekshetra.com/contactus/routemap/';
-const DESCRIPTION =
-  'Interactive route map to Shree Perne Muchilot Bhagavathi Kshetra, Kumbla, Kasaragod, with distances and routes from Mangalore, Kasaragod, Puttur, Mysore and Bangalore.';
-
 /** Placed at the end of <head>: <meta charset> must stay near the top of the page */
 const TAGS: Omit<HtmlTagDescriptor, 'injectTo'>[] = [
-  { tag: 'meta', attrs: { name: 'description', content: DESCRIPTION } },
-  { tag: 'link', attrs: { rel: 'canonical', href: PAGE_URL } },
+  // The contact page is the page for search engines. This one is its map.
+  { tag: 'meta', attrs: { name: 'robots', content: 'noindex' } },
   { tag: 'link', attrs: { rel: 'icon', type: 'image/png', href: '/favicon.png' } },
-  { tag: 'meta', attrs: { property: 'og:title', content: 'Route map - Perne' } },
-  { tag: 'meta', attrs: { property: 'og:description', content: DESCRIPTION } },
-  { tag: 'meta', attrs: { property: 'og:type', content: 'website' } },
-  { tag: 'meta', attrs: { property: 'og:site_name', content: 'Perne Kshetra' } },
-  { tag: 'meta', attrs: { property: 'og:url', content: PAGE_URL } },
-  { tag: 'meta', attrs: { property: 'og:image', content: 'https://pernekshetra.com/kaliyata.png' } },
   {
     // Inside the contact page's iframe the visit is already counted by that page
     tag: 'script',
