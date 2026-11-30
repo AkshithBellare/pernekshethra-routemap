@@ -10,7 +10,7 @@ interface IsometricIconProps {
  * inspired by the Puttur City interactive map style: one signature architectural,
  * cultural, or natural element per place sitting over a soft elliptical ground shadow.
  */
-export const IsometricIcon: React.FC<IsometricIconProps> = ({ id, className }) => {
+export const IsometricIcon = React.memo(function IsometricIcon({ id, className }: IsometricIconProps) {
   return (
     <svg
       viewBox="0 0 140 136"
@@ -28,7 +28,7 @@ export const IsometricIcon: React.FC<IsometricIconProps> = ({ id, className }) =
       {renderIsoLandmark(id)}
     </svg>
   );
-};
+});
 
 function renderIsoLandmark(id: string): React.ReactNode {
   switch (id) {

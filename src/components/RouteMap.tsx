@@ -1,4 +1,4 @@
-import React, { useRef, useState, useCallback, useEffect } from 'react';
+import React, { useRef, useState, useCallback, useEffect, useMemo } from 'react';
 import {
   Plus,
   Minus,
@@ -24,9 +24,24 @@ import {
   formatDuration,
 } from '../utils/pathfinding';
 import { playZoomTick, playLandmarkSound } from '../utils/sounds';
+import {
+  type Camera,
+  type Size,
+  BOTTOM_SHEET_QUERY,
+  COMPACT_QUERY,
+  clampCamera,
+  homeCamera,
+  iconScaleFor,
+  maxScaleFor,
+  minScaleFor,
+  zoomAt,
+} from '../utils/camera';
+import { badgePosition, computeDetail, routeBounds } from '../utils/declutter';
 import { IsometricIcon } from './icons/IsometricIcons';
 
 interface RouteMapProps {
+  /** True when shown in an iframe on another page */
+  embedded: boolean;
   activeNodeId: string | null;
   routes: RouteResult[];
   selectedRouteIndex: number;
@@ -34,13 +49,18 @@ interface RouteMapProps {
   onSelectRouteIndex: (index: number) => void;
 }
 
-interface Camera {
-  x: number;
-  y: number;
-  scale: number;
-}
+/** Finger movement (px) allowed before a tap becomes a drag */
+const TOUCH_SLOP = 10;
+const MOUSE_SLOP = 4;
+/** A tap this close (px) to a place selects it, even if it misses the artwork */
+const TAP_RADIUS = 28;
+/** The route view may zoom out further than the user can, to fit the longest routes */
+const ROUTE_MIN_SCALE = 0.06;
+/** Zoom change that triggers a new level-of-detail pass */
+const ZOOM_STEP = 1.06;
 
 export const RouteMap: React.FC<RouteMapProps> = ({
+  embedded,
   activeNodeId,
   routes,
   selectedRouteIndex,
@@ -48,21 +68,35 @@ export const RouteMap: React.FC<RouteMapProps> = ({
   onSelectRouteIndex,
 }) => {
   const viewportRef = useRef<HTMLDivElement>(null);
-  const [camera, setCamera] = useState<Camera>({ x: 0, y: 0, scale: 0.65 });
+  const worldRef = useRef<HTMLDivElement>(null);
+  const sheetRef = useRef<HTMLElement>(null);
+  const controlsRef = useRef<HTMLDivElement>(null);
+
+  // The camera lives in a ref and is written straight to the DOM once per frame.
+  // Keeping it in React state re-rendered every icon and road on each finger move.
+  const cameraRef = useRef<Camera>({ x: 0, y: 0, scale: 0.65 });
+  const sizeRef = useRef<Size>({ w: window.innerWidth, h: window.innerHeight });
+  const frameRef = useRef(0);
+  const animateRef = useRef(false);
+  const hasMovedRef = useRef(false);
+  /** Camera to return to when the place sheet closes; null once the user moves the map */
+  const beforeRouteRef = useRef<Camera | null>(null);
+
+  // Readable-size landmarks and route fitting: phones, and the small map on the contact page
+  const [compact, setCompact] = useState(
+    () => embedded || window.matchMedia(COMPACT_QUERY).matches,
+  );
+  /** Changes when the phone is rotated, so an open route is fitted again */
+  const [viewKey, setViewKey] = useState('');
+  const [zoomStep, setZoomStep] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const [hasInteracted, setHasInteracted] = useState(false);
+  const [sheetHeight, setSheetHeight] = useState(0);
   const [jumpTick, setJumpTick] = useState<{ id: string; key: number } | null>(null);
 
-  const dragRef = useRef<{ startX: number; startY: number; camX: number; camY: number } | null>(null);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
-  const pinchRef = useRef<{
-    dist: number;
-    midX: number;
-    midY: number;
-    camX: number;
-    camY: number;
-    scale: number;
-  } | null>(null);
+  /** Where the current one- or two-finger gesture started */
+  const gestureRef = useRef<{ x: number; y: number; dist: number; cam: Camera } | null>(null);
   const didDragRef = useRef(false);
 
   const activeNode = activeNodeId ? NODES_BY_ID[activeNodeId] : null;
@@ -73,196 +107,276 @@ export const RouteMap: React.FC<RouteMapProps> = ({
   const activeEdgeSet = new Set(activeRoute?.edgeIds ?? []);
   const hasRoute = Boolean(activeRoute && activeRoute.edgeIds.length > 0);
 
-  const getMinScale = useCallback(() => {
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const fit = Math.min((vw - 16) / WORLD_W, (vh - 100) / WORLD_H);
-    return Math.max(0.12, Math.min(0.32, fit * 0.88));
-  }, []);
+  const moveCamera = useCallback(
+    (next: Camera, animate: boolean) => {
+      cameraRef.current = clampCamera(next, sizeRef.current);
+      animateRef.current = animate;
+      if (frameRef.current) return;
+      frameRef.current = requestAnimationFrame(() => {
+        frameRef.current = 0;
+        const world = worldRef.current;
+        if (!world) return;
+        const { x, y, scale } = cameraRef.current;
+        world.style.transition = animateRef.current
+          ? 'transform 420ms cubic-bezier(0.22, 1, 0.36, 1)'
+          : 'none';
+        world.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
+        world.style.setProperty('--icon-scale', String(iconScaleFor(scale, compact)));
+        // Re-render only when the zoom changes enough to show or hide details
+        setZoomStep(Math.round(Math.log(scale) / Math.log(ZOOM_STEP)));
+      });
+    },
+    [compact],
+  );
 
-  const computeFitCamera = useCallback((): Camera => {
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const isMobile = vw < 720;
-    const padX = isMobile ? 16 : 56;
-    const padY = isMobile ? 110 : 72;
-    const rawScale = Math.min((vw - padX) / WORLD_W, (vh - padY) / WORLD_H, 1.0);
-    const clamped = Math.max(0.13, Math.min(rawScale, 1.05));
-    const x = (vw - WORLD_W * clamped) / 2;
-    const y = (vh - WORLD_H * clamped) / 2 + (isMobile ? 16 : 12);
-    return { x, y, scale: clamped };
-  }, []);
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(frameRef.current);
+      frameRef.current = 0;
+    },
+    [],
+  );
 
-  // Center & fit on initial mount and window resize
   useEffect(() => {
-    setCamera(computeFitCamera());
-    const onResize = () => setCamera(computeFitCamera());
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, [computeFitCamera]);
+    const query = window.matchMedia(COMPACT_QUERY);
+    const onChange = () => setCompact(embedded || query.matches);
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, [embedded]);
 
-  // Trigger subtle bounce feedback when tapping a place — NO camera zoom-in!
+  // Fit on mount. On later resizes keep the same spot in the centre: phone browsers
+  // resize the page when the address bar hides, which must not reset the map.
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      const prev = sizeRef.current;
+      const next = { w: el.clientWidth, h: el.clientHeight };
+      sizeRef.current = next;
+      setViewKey(next.w > next.h ? 'landscape' : 'portrait');
+      if (!hasMovedRef.current) {
+        moveCamera(homeCamera(next, compact), false);
+        return;
+      }
+      const cam = cameraRef.current;
+      moveCamera(
+        { ...cam, x: cam.x + (next.w - prev.w) / 2, y: cam.y + (next.h - prev.h) / 2 },
+        false,
+      );
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [compact, moveCamera]);
+
+  // Keep the map controls just above the sheet, whatever its height
+  useEffect(() => {
+    const el = sheetRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setSheetHeight(el.offsetHeight));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // On phones the sheet can cover the tapped place. Show the whole route in the
+  // space that is left: pan, and zoom out if needed, but never zoom in.
+  useEffect(() => {
+    if (!compact) return;
+    if (!activeNodeId) {
+      if (beforeRouteRef.current) moveCamera(beforeRouteRef.current, true);
+      beforeRouteRef.current = null;
+      return;
+    }
+    const { w, h } = sizeRef.current;
+    const sheet = sheetRef.current;
+    const sideSheet = !window.matchMedia(BOTTOM_SHEET_QUERY).matches;
+    const bar = viewportRef.current?.parentElement?.querySelector('.map-topbar');
+    const controls = controlsRef.current?.getBoundingClientRect();
+    const sheetRight = (sheet?.offsetLeft ?? 0) + (sheet?.offsetWidth ?? 0);
+    const area = {
+      l: (sideSheet ? sheetRight : 0) + 8,
+      t: (bar?.getBoundingClientRect().bottom ?? 54) + 8,
+      r: (controls?.left ?? w - 54) - 8,
+      b: (sideSheet ? h : h - (sheet?.offsetHeight ?? 0)) - 8,
+    };
+    const boundsAt = (scale: number) =>
+      routeBounds(
+        activeRoute?.nodeIds ?? [activeNodeId],
+        activeNodeId,
+        scale,
+        scale * iconScaleFor(scale, true),
+      );
+
+    const cam = cameraRef.current;
+    const now = boundsAt(cam.scale);
+    const visible =
+      now.l + cam.x >= area.l &&
+      now.r + cam.x <= area.r &&
+      now.t + cam.y >= area.t &&
+      now.b + cam.y <= area.b;
+    if (visible) return;
+
+    if (!beforeRouteRef.current) beforeRouteRef.current = cam;
+    // Icons and labels keep their size while the map shrinks, so step down until all fits
+    let scale = beforeRouteRef.current.scale;
+    let box = boundsAt(scale);
+    while (
+      scale > ROUTE_MIN_SCALE &&
+      (box.r - box.l > area.r - area.l || box.b - box.t > area.b - area.t)
+    ) {
+      scale = Math.max(ROUTE_MIN_SCALE, scale * 0.98);
+      box = boundsAt(scale);
+    }
+    hasMovedRef.current = true;
+    moveCamera(
+      {
+        scale,
+        x: (area.l + area.r - box.l - box.r) / 2,
+        y: (area.t + area.b - box.t - box.b) / 2,
+      },
+      true,
+    );
+  }, [activeNodeId, activeRoute, compact, moveCamera, viewKey]);
+
+  // Subtle bounce feedback when tapping a place
   useEffect(() => {
     if (!activeNode) return;
     setJumpTick({ id: activeNode.id, key: Date.now() });
   }, [activeNode]);
 
+  /** Call for every camera move the user makes */
+  const markUserMove = useCallback(() => {
+    hasMovedRef.current = true;
+    beforeRouteRef.current = null;
+    setHasInteracted(true);
+  }, []);
+
   const handleRecenter = useCallback(() => {
     playZoomTick(false);
-    setCamera(computeFitCamera());
-  }, [computeFitCamera]);
+    hasMovedRef.current = false;
+    beforeRouteRef.current = null;
+    moveCamera(homeCamera(sizeRef.current, compact), true);
+  }, [compact, moveCamera]);
 
   const handleFocusPerne = useCallback(() => {
-    setHasInteracted(true);
+    markUserMove();
     playLandmarkSound(DESTINATION_ID);
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const targetScale = vw < 720 ? 0.86 : 1.08;
-    setCamera({
-      x: vw * 0.5 - (destinationNode.x + 80) * targetScale,
-      y: vh * 0.5 - (destinationNode.y + 40) * targetScale,
-      scale: targetScale,
-    });
-  }, [destinationNode]);
+    const { w, h } = sizeRef.current;
+    const scale = compact ? 0.86 : 1.08;
+    const bottomSheet = window.matchMedia(BOTTOM_SHEET_QUERY).matches;
+    const sheetSpace = compact && activeNodeId && bottomSheet ? sheetHeight : 0;
+    moveCamera(
+      {
+        x: w * 0.5 - (destinationNode.x + 80) * scale,
+        y: (h - sheetSpace) * 0.5 - (destinationNode.y + (compact ? -20 : 40)) * scale,
+        scale,
+      },
+      true,
+    );
+  }, [activeNodeId, compact, destinationNode, markUserMove, moveCamera, sheetHeight]);
 
-  const zoomAtCenter = useCallback(
-    (factor: number) => {
-      setHasInteracted(true);
-      playZoomTick(factor > 1);
-      const minScale = getMinScale();
-      setCamera((prev) => {
-        const vw = window.innerWidth;
-        const vh = window.innerHeight;
-        const nextScale = Math.min(2.2, Math.max(minScale, Number((prev.scale * factor).toFixed(3))));
-        const ratio = nextScale / prev.scale;
-        return {
-          scale: nextScale,
-          x: vw / 2 - (vw / 2 - prev.x) * ratio,
-          y: vh / 2 - (vh / 2 - prev.y) * ratio,
-        };
-      });
+  const zoomBy = useCallback(
+    (factor: number, px: number, py: number, animate: boolean) => {
+      markUserMove();
+      const cam = cameraRef.current;
+      const scale = Math.min(
+        maxScaleFor(compact),
+        Math.max(minScaleFor(sizeRef.current, compact), cam.scale * factor),
+      );
+      moveCamera(zoomAt(cam, scale, px, py), animate);
     },
-    [getMinScale],
+    [compact, markUserMove, moveCamera],
   );
 
+  const handleZoomButton = (factor: number) => {
+    playZoomTick(factor > 1);
+    zoomBy(factor, sizeRef.current.w / 2, sizeRef.current.h / 2, true);
+  };
+
+  /** Starts a drag or pinch from the fingers that are down now */
+  const beginGesture = () => {
+    const [a, b] = Array.from(pointersRef.current.values());
+    gestureRef.current = !a
+      ? null
+      : {
+          x: b ? (a.x + b.x) / 2 : a.x,
+          y: b ? (a.y + b.y) / 2 : a.y,
+          dist: b ? Math.max(10, Math.hypot(b.x - a.x, b.y - a.y)) : 0,
+          cam: cameraRef.current,
+        };
+  };
+
+  // Gestures may start anywhere on the map, landmarks included. A drag that starts
+  // on a landmark pans the map, and the click that may follow it is ignored.
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest('button, a, .place-sheet')) return;
-    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
-    if (pointersRef.current.size === 2) {
-      // Begin two-finger pinch-to-zoom
-      const pts = Array.from(pointersRef.current.values());
-      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      const midX = (pts[0].x + pts[1].x) / 2;
-      const midY = (pts[0].y + pts[1].y) / 2;
-      pinchRef.current = {
-        dist: Math.max(10, dist),
-        midX,
-        midY,
-        camX: camera.x,
-        camY: camera.y,
-        scale: camera.scale,
-      };
-      dragRef.current = null;
-      setIsDragging(true);
-      didDragRef.current = true;
-      setHasInteracted(true);
-      return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    // A first finger means any pointer still listed was lost by the browser
+    if (e.isPrimary) {
+      pointersRef.current.clear();
+      didDragRef.current = false;
     }
-
-    setIsDragging(true);
-    didDragRef.current = false;
-    dragRef.current = {
-      startX: e.clientX,
-      startY: e.clientY,
-      camX: camera.x,
-      camY: camera.y,
-    };
+    if (pointersRef.current.size >= 2) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    beginGesture();
+    if (pointersRef.current.size === 2) {
+      didDragRef.current = true;
+      setIsDragging(true);
+      markUserMove();
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!pointersRef.current.has(e.pointerId)) return;
+    if (!pointersRef.current.has(e.pointerId) || !gestureRef.current) return;
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const start = gestureRef.current;
+    const [a, b] = Array.from(pointersRef.current.values());
 
-    if (pointersRef.current.size === 2 && pinchRef.current) {
-      const pts = Array.from(pointersRef.current.values());
-      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      const midX = (pts[0].x + pts[1].x) / 2;
-      const midY = (pts[0].y + pts[1].y) / 2;
-      const minScale = getMinScale();
-      const nextScale = Math.min(
-        2.2,
-        Math.max(minScale, pinchRef.current.scale * (dist / pinchRef.current.dist)),
+    if (b) {
+      const dist = Math.hypot(b.x - a.x, b.y - a.y);
+      const scale = Math.min(
+        maxScaleFor(compact),
+        Math.max(minScaleFor(sizeRef.current, compact), start.cam.scale * (dist / start.dist)),
       );
-      const ratio = nextScale / pinchRef.current.scale;
-      setCamera({
-        scale: nextScale,
-        x: midX - (pinchRef.current.midX - pinchRef.current.camX) * ratio,
-        y: midY - (pinchRef.current.midY - pinchRef.current.camY) * ratio,
-      });
+      const zoomed = zoomAt(start.cam, scale, start.x, start.y);
+      moveCamera(
+        {
+          scale,
+          x: zoomed.x + (a.x + b.x) / 2 - start.x,
+          y: zoomed.y + (a.y + b.y) / 2 - start.y,
+        },
+        false,
+      );
       return;
     }
 
-    if (!isDragging || !dragRef.current) return;
-    const dx = e.clientX - dragRef.current.startX;
-    const dy = e.clientY - dragRef.current.startY;
-    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+    if (!didDragRef.current) {
+      const slop = e.pointerType === 'mouse' ? MOUSE_SLOP : TOUCH_SLOP;
+      const dx = Math.abs(a.x - start.x);
+      const dy = Math.abs(a.y - start.y);
+      if (Math.hypot(dx, dy) < slop) return;
+      // On the contact page a one-finger vertical swipe scrolls that page
+      if (embedded && e.pointerType === 'touch' && dy > dx) return;
       didDragRef.current = true;
-      setHasInteracted(true);
-    }
-    setCamera((prev) => ({
-      ...prev,
-      x: dragRef.current!.camX + dx,
-      y: dragRef.current!.camY + dy,
-    }));
-  };
-
-  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    pointersRef.current.delete(e.pointerId);
-    if (pointersRef.current.size < 2) {
-      pinchRef.current = null;
-    }
-    if (pointersRef.current.size === 1) {
-      const remaining = Array.from(pointersRef.current.values())[0];
-      dragRef.current = {
-        startX: remaining.x,
-        startY: remaining.y,
-        camX: camera.x,
-        camY: camera.y,
-      };
+      setIsDragging(true);
+      markUserMove();
+      // Start from here so the map does not jump by the slop distance
+      beginGesture();
       return;
     }
-    setIsDragging(false);
-    dragRef.current = null;
-    // Reset didDragRef on the next frame so it only suppresses the immediate
-    // synthetic click after a real drag and never blocks subsequent landmark taps.
-    if (didDragRef.current) {
-      requestAnimationFrame(() => {
-        didDragRef.current = false;
-      });
-    }
+    moveCamera({ ...start.cam, x: start.cam.x + a.x - start.x, y: start.cam.y + a.y - start.y }, false);
   };
 
-  // Safety net: clear any stale touch/pointer state if pointer is released outside viewport
+  // Listen on window so a release outside the map still ends the gesture
   useEffect(() => {
-    const clearStalePointers = (e: PointerEvent) => {
-      if (pointersRef.current.has(e.pointerId)) {
-        pointersRef.current.delete(e.pointerId);
-        if (pointersRef.current.size < 2) pinchRef.current = null;
-        if (pointersRef.current.size === 0) {
-          setIsDragging(false);
-          dragRef.current = null;
-          requestAnimationFrame(() => {
-            didDragRef.current = false;
-          });
-        }
-      }
+    const endPointer = (e: PointerEvent) => {
+      if (!pointersRef.current.delete(e.pointerId)) return;
+      beginGesture(); // a pinch that drops to one finger carries on as a drag
+      if (pointersRef.current.size === 0) setIsDragging(false);
     };
-    window.addEventListener('pointerup', clearStalePointers);
-    window.addEventListener('pointercancel', clearStalePointers);
+    window.addEventListener('pointerup', endPointer);
+    window.addEventListener('pointercancel', endPointer);
     return () => {
-      window.removeEventListener('pointerup', clearStalePointers);
-      window.removeEventListener('pointercancel', clearStalePointers);
+      window.removeEventListener('pointerup', endPointer);
+      window.removeEventListener('pointercancel', endPointer);
     };
   }, []);
 
@@ -270,38 +384,83 @@ export const RouteMap: React.FC<RouteMapProps> = ({
     const el = viewportRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
+      // Inside another page a plain scroll must scroll that page.
+      // Trackpad pinches arrive as wheel events with ctrlKey set.
+      if (embedded && !e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
-      setHasInteracted(true);
-      const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      const minScale = getMinScale();
-      setCamera((prev) => {
-        const nextScale = Math.min(2.2, Math.max(minScale, Number((prev.scale * factor).toFixed(3))));
-        const ratio = nextScale / prev.scale;
-        return {
-          scale: nextScale,
-          x: e.clientX - (e.clientX - prev.x) * ratio,
-          y: e.clientY - (e.clientY - prev.y) * ratio,
-        };
-      });
+      zoomBy(e.deltaY < 0 ? 1.12 : 0.89, e.clientX, e.clientY, false);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [getMinScale]);
+  }, [embedded, zoomBy]);
+
+  // iOS Safari ignores user-scalable=no and can zoom the whole page on a pinch
+  useEffect(() => {
+    const prevent = (e: Event) => e.preventDefault();
+    document.addEventListener('gesturestart', prevent, { passive: false });
+    return () => document.removeEventListener('gesturestart', prevent);
+  }, []);
+
+  // On the contact page touch-action is pan-y, so one finger can scroll that page.
+  // Two fingers must always reach the map, or the browser scrolls instead of zooming.
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || !embedded) return;
+    const keepPinch = (e: TouchEvent) => {
+      if (e.touches.length > 1 && e.cancelable) e.preventDefault();
+    };
+    el.addEventListener('touchstart', keepPinch, { passive: false });
+    el.addEventListener('touchmove', keepPinch, { passive: false });
+    return () => {
+      el.removeEventListener('touchstart', keepPinch);
+      el.removeEventListener('touchmove', keepPinch);
+    };
+  }, [embedded]);
+
+  const selectNode = (nodeId: string) => {
+    setHasInteracted(true);
+    onSelectNode(nodeId === activeNodeId ? null : nodeId);
+  };
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (didDragRef.current) return;
-    if ((e.target as HTMLElement).closest('.landmark, .place-sheet, #map-controls')) return;
+    if (compact) {
+      const { x, y, scale } = cameraRef.current;
+      let nearest: string | null = null;
+      let best = TAP_RADIUS;
+      for (const node of MAP_NODES) {
+        const d = Math.hypot(node.x * scale + x - e.clientX, node.y * scale + y - e.clientY);
+        if (d < best) {
+          best = d;
+          nearest = node.id;
+        }
+      }
+      if (nearest) {
+        selectNode(nearest);
+        return;
+      }
+    }
     if (activeNodeId) onSelectNode(null);
   };
 
   const handleLandmarkClick = (nodeId: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    didDragRef.current = false;
-    setHasInteracted(true);
-    onSelectNode(nodeId === activeNodeId ? null : nodeId);
+    // detail is 0 for keyboard and screen reader clicks, which never follow a drag
+    if (didDragRef.current && e.detail !== 0) return;
+    selectNode(nodeId);
   };
 
-  const iconScale = Math.max(0.84, Math.min(1.42, 0.9 / Math.pow(camera.scale, 0.24)));
+  const detail = useMemo(() => {
+    if (!compact) return null;
+    const scale = Math.pow(ZOOM_STEP, zoomStep);
+    return computeDetail(
+      scale,
+      scale * iconScaleFor(scale, true),
+      activeNodeId,
+      activeRoute?.nodeIds ?? [],
+      activeRoute?.edgeIds ?? [],
+    );
+  }, [compact, zoomStep, activeNodeId, activeRoute]);
 
   const googleMapsUrl =
     activeNode && activeNode.id !== DESTINATION_ID
@@ -312,24 +471,16 @@ export const RouteMap: React.FC<RouteMapProps> = ({
     <>
       <main
         ref={viewportRef}
-        className={`map-viewport ${isDragging ? 'is-dragging' : ''}`}
+        className={`map-viewport ${isDragging ? 'is-dragging' : ''} ${compact ? 'is-compact' : ''}`}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        onPointerLeave={handlePointerUp}
         onClick={handleCanvasClick}
       >
         <div
           id="map-world"
           className="map-world"
-          style={{
-            width: WORLD_W,
-            height: WORLD_H,
-            transform: `translate3d(${camera.x}px, ${camera.y}px, 0) scale(${camera.scale})`,
-            transition: isDragging ? 'none' : 'transform 420ms cubic-bezier(0.22, 1, 0.36, 1)',
-            ['--icon-scale' as string]: iconScale,
-          }}
+          ref={worldRef}
+          style={{ width: WORLD_W, height: WORLD_H }}
         >
           {/* ── LAYER 1: LIVING CARTOGRAPHIC SVG TERRAIN & ROADS ──────────── */}
           <svg
@@ -338,12 +489,12 @@ export const RouteMap: React.FC<RouteMapProps> = ({
             aria-hidden="true"
           >
             <defs>
-              <linearGradient id="landGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <linearGradient id="landGrad" gradientUnits="userSpaceOnUse" x1="-1400" y1="-1200" x2="3600" y2="2950">
                 <stop offset="0%" stopColor="var(--map-land-a)" />
                 <stop offset="50%" stopColor="var(--map-land-b)" />
                 <stop offset="100%" stopColor="var(--map-land-c)" />
               </linearGradient>
-              <linearGradient id="coastWater" x1="0%" y1="0%" x2="100%" y2="0%">
+              <linearGradient id="coastWater" gradientUnits="userSpaceOnUse" x1="-1400" y1="0" x2="190" y2="0">
                 <stop offset="0%" stopColor="var(--map-water)" stopOpacity="0.92" />
                 <stop offset="70%" stopColor="var(--map-water)" stopOpacity="0.48" />
                 <stop offset="100%" stopColor="var(--map-water)" stopOpacity="0" />
@@ -358,7 +509,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
             </defs>
 
             {/* Full-bleed Base Terrain */}
-            <rect x="-1400" y="-1200" width={WORLD_W + 2800} height={WORLD_H + 2400} fill="url(#landGrad)" />
+            <rect x="-3000" y="-5000" width={WORLD_W + 6000} height={WORLD_H + 10000} fill="url(#landGrad)" />
 
             {/* Soft Rolling Hills */}
             <g className="map-hills" fill="var(--map-hill)" opacity="0.62">
@@ -384,7 +535,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
 
             {/* Arabian Sea (full-bleed) */}
             <path
-              d="M-1400 -1200 L190 -1200 L190 0 Q160 390 185 780 Q200 1160 172 1480 L188 1750 L188 2950 L-1400 2950 Z"
+              d="M-3000 -5000 L190 -5000 L190 0 Q160 390 185 780 Q200 1160 172 1480 L188 1750 L188 6750 L-3000 6750 Z"
               fill="url(#coastWater)"
             />
             <g stroke="var(--map-water-ripple)" strokeWidth="2.5" fill="none" opacity="0.55">
@@ -528,6 +679,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
                         y2={to.y}
                         stroke="#2d8a5e"
                         strokeWidth={9}
+                        className="route-alt"
                         strokeLinecap="round"
                         strokeDasharray="16 14"
                       />
@@ -555,7 +707,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
                         strokeWidth={19}
                         strokeLinecap="round"
                         opacity="0.58"
-                        filter="url(#routeAura)"
+                        className="route-glow"
                       />
                       <line
                         x1={from.x}
@@ -564,6 +716,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
                         y2={to.y}
                         stroke="#c96b12"
                         strokeWidth={8.5}
+                        className="route-core"
                         strokeLinecap="round"
                       />
                       <line
@@ -586,14 +739,12 @@ export const RouteMap: React.FC<RouteMapProps> = ({
             {/* Distance Badges */}
             <g>
               {MAP_EDGES.map((edge) => {
-                const from = NODES_BY_ID[edge.from];
-                const to = NODES_BY_ID[edge.to];
-                if (!from || !to) return null;
+                if (detail && !detail.badges.has(edge.id)) return null;
                 const isActive = activeEdgeSet.has(edge.id);
-                const mx = (from.x + to.x) / 2 + (edge.labelOffset?.dx ?? 0) * 1.45;
-                const my = (from.y + to.y) / 2 + (edge.labelOffset?.dy ?? 0) * 1.45;
+                const { x, y } = badgePosition(edge);
                 return (
-                  <g key={`km-${edge.id}`} transform={`translate(${mx}, ${my})`}>
+                  <g key={`km-${edge.id}`} transform={`translate(${x}, ${y})`}>
+                    <g className="km-badge">
                     <rect
                       x={-34}
                       y={-13}
@@ -614,6 +765,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
                     >
                       {edge.label}
                     </text>
+                    </g>
                   </g>
                 );
               })}
@@ -638,7 +790,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
                 <button
                   key={node.id}
                   type="button"
-                  className={`landmark tier-${node.tier} ${isSelected ? 'is-selected' : ''} ${isDestination ? 'is-destination' : ''}`}
+                  className={`landmark tier-${node.tier} ${isSelected ? 'is-selected' : ''} ${isDestination ? 'is-destination' : ''} ${detail?.dots.has(node.id) ? 'is-dot' : ''} ${detail && !detail.labels.has(node.id) ? 'no-label' : ''}`}
                   style={{
                     left: node.x,
                     top: node.y,
@@ -672,13 +824,21 @@ export const RouteMap: React.FC<RouteMapProps> = ({
 
       {/* Bottom-Center Floating Hint Pill */}
       <div className={`map-hint ${hasInteracted ? 'is-hidden' : ''}`} aria-live="polite">
-        Tap any place to see distance &amp; possible routes to Perne Kshetra
+        {embedded
+          ? window.matchMedia('(pointer: coarse)').matches
+            ? 'Tap a place for its route · Use two fingers to zoom and move'
+            : 'Click any place for its route · Ctrl or ⌘ + scroll to zoom'
+          : compact
+            ? 'Tap a place for its route · Drag and pinch to explore'
+            : 'Tap any place to see distance & possible routes to Perne Kshetra'}
       </div>
 
       {/* Bottom-Right Vertical Glass Control Stack */}
       <div
+        ref={controlsRef}
         id="map-controls"
         className={`map-controls ${activeNode ? 'has-sheet' : ''}`}
+        style={{ ['--sheet-h' as string]: `${sheetHeight}px` }}
         aria-label="Map controls"
       >
         <button
@@ -690,10 +850,10 @@ export const RouteMap: React.FC<RouteMapProps> = ({
         >
           <Crosshair size={18} />
         </button>
-        <button type="button" onClick={() => zoomAtCenter(1.26)} title="Zoom in" aria-label="Zoom in">
+        <button type="button" onClick={() => handleZoomButton(1.26)} title="Zoom in" aria-label="Zoom in">
           <Plus size={18} />
         </button>
-        <button type="button" onClick={() => zoomAtCenter(0.79)} title="Zoom out" aria-label="Zoom out">
+        <button type="button" onClick={() => handleZoomButton(0.79)} title="Zoom out" aria-label="Zoom out">
           <Minus size={18} />
         </button>
         <button type="button" onClick={handleRecenter} title="Recenter map" aria-label="Recenter map">
@@ -703,6 +863,7 @@ export const RouteMap: React.FC<RouteMapProps> = ({
 
       {/* Non-Blocking Distance & Possible Routes Sheet */}
       <aside
+        ref={sheetRef}
         id="place-sheet"
         className={`place-sheet ${activeNode ? 'is-open' : ''}`}
         aria-hidden={!activeNode}

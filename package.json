@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:site": "tsc -b && vite build --mode site --base=/contactus/routemap/ --outDir=../perneMuchilotkshetra/contactus/routemap --emptyOutDir",
     "preview": "vite preview"
   },
   "dependencies": {
