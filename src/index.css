@@ -71,6 +71,21 @@
   --map-bird: #90b09c;
 }
 
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Never let the browser zoom the page itself: the map could not zoom it back */
+.map-topbar,
+.map-controls {
+  touch-action: none;
+}
+
+.place-sheet {
+  touch-action: pan-y;
+}
+
 *,
 *::before,
 *::after {
@@ -84,10 +99,18 @@ body,
   height: 100%;
   margin: 0;
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg);
   color: var(--ink);
   font-family: 'Inter', system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Inside the contact page, scrolling over the map must still scroll that page */
+:root[data-embedded],
+:root[data-embedded] body,
+:root[data-embedded] #root {
+  overscroll-behavior: auto;
 }
 
 .app-fullscreen {
@@ -132,9 +155,11 @@ body,
   transition: transform 150ms ease, background 150ms ease;
 }
 
-.back-pill:hover,
-.glass-pill:hover {
-  transform: translateY(-1px);
+@media (hover: hover) {
+  .back-pill:hover,
+  .glass-pill:hover {
+    transform: translateY(-1px);
+  }
 }
 
 .brand-badge {
@@ -170,6 +195,8 @@ body,
   touch-action: none;
   cursor: grab;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .map-viewport.is-dragging {
@@ -179,6 +206,11 @@ body,
 .map-world {
   position: relative;
   transform-origin: 0 0;
+}
+
+/* Only while moving: a permanent layer of this size uses a lot of memory on
+   phones, and stays blurry after zooming in. */
+.map-viewport.is-dragging .map-world {
   will-change: transform;
 }
 
@@ -212,6 +244,10 @@ body,
   to {
     stroke-dashoffset: 0;
   }
+}
+
+.route-glow {
+  filter: url(#routeAura);
 }
 
 .route-flow-dash {
@@ -463,6 +499,7 @@ body,
   left: 50%;
   transform: translateX(-50%);
   z-index: 25;
+  pointer-events: none;
   padding: 8px 16px;
   border-radius: 999px;
   background: var(--glass);
@@ -511,9 +548,11 @@ body,
   transition: transform 150ms ease, background 150ms ease;
 }
 
-.map-controls button:hover {
-  transform: scale(1.05);
-  color: var(--accent);
+@media (hover: hover) {
+  .map-controls button:hover {
+    transform: scale(1.05);
+    color: var(--accent);
+  }
 }
 
 .map-controls button.ctrl-perne {
@@ -528,6 +567,9 @@ body,
   z-index: 35;
   width: 380px;
   max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 90px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 22px;
@@ -572,8 +614,10 @@ body,
   cursor: pointer;
 }
 
-.sheet-close:hover {
-  color: var(--ink);
+@media (hover: hover) {
+  .sheet-close:hover {
+    color: var(--ink);
+  }
 }
 
 .place-sheet h2 {
@@ -658,8 +702,10 @@ body,
   transition: border-color 150ms ease, background 150ms ease;
 }
 
-.route-option:hover {
-  border-color: var(--accent);
+@media (hover: hover) {
+  .route-option:hover {
+    border-color: var(--accent);
+  }
 }
 
 .route-option.is-active {
@@ -773,8 +819,10 @@ body,
   border: none;
 }
 
-.btn-primary:hover {
-  background: var(--accent-hover);
+@media (hover: hover) {
+  .btn-primary:hover {
+    background: var(--accent-hover);
+  }
 }
 
 .btn-secondary {
@@ -783,52 +831,100 @@ body,
   border: 1px solid var(--line);
 }
 
-.btn-secondary:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
+@media (hover: hover) {
+  .btn-secondary:hover {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
 }
 
-/* ── MOBILE RESPONSIVE ──────────────────────────────────────────────────── */
-@media (max-width: 720px) {
+/* ── PHONES, EITHER ORIENTATION (same query as COMPACT_QUERY in camera.ts) ── */
+@media (max-width: 720px), (max-height: 500px) {
   .map-topbar {
-    top: 10px;
-    left: 10px;
-    right: 10px;
+    top: calc(10px + env(safe-area-inset-top));
+    left: calc(10px + env(safe-area-inset-left));
+    right: calc(10px + env(safe-area-inset-right));
   }
 
   .back-pill,
   .glass-pill {
-    height: 38px;
-    padding: 0 11px;
+    height: 44px;
+    padding: 0 12px;
     font-size: 0.84rem;
   }
 
-  .glass-pill.icon-only {
-    width: 38px;
+  .glass-pill.icon-only,
+  .map-controls button {
+    width: 44px;
+    height: 44px;
     padding: 0;
   }
 
+  .sheet-close {
+    width: 44px;
+    height: 44px;
+    margin: -8px -8px -4px 0;
+  }
+
+  .btn-primary {
+    min-height: 46px;
+  }
+
+  .route-option {
+    min-height: 48px;
+  }
+
+  /* Blurring what is behind moving content is slow on phones */
+  .back-pill,
+  .glass-pill,
+  .map-hint,
+  .map-controls button {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--surface);
+  }
+
   .map-hint {
-    bottom: 14px;
-    font-size: 0.72rem;
-    padding: 6px 12px;
-    max-width: calc(100vw - 88px);
-    overflow: hidden;
-    text-overflow: ellipsis;
+    left: calc(12px + env(safe-area-inset-left));
+    right: calc(66px + env(safe-area-inset-right));
+    bottom: calc(14px + env(safe-area-inset-bottom));
+    transform: none;
+    width: fit-content;
+    padding: 8px 14px;
+    border-radius: 16px;
+    font-size: 0.78rem;
+    white-space: normal;
+  }
+
+  .map-hint.is-hidden {
+    transform: translateY(10px);
   }
 
   .map-controls {
-    right: 10px;
-    bottom: 14px;
-    gap: 6px;
+    right: calc(10px + env(safe-area-inset-right));
+    bottom: calc(14px + env(safe-area-inset-bottom));
   }
 
-  .map-controls button {
-    width: 38px;
-    height: 38px;
-    border-radius: 12px;
+  /* The route button stays visible while the rest of the sheet scrolls */
+  .sheet-actions-single {
+    position: sticky;
+    bottom: 0;
+    padding: 8px 0 calc(12px + env(safe-area-inset-bottom));
+    background: var(--surface);
   }
 
+  .place-sheet {
+    padding: 14px 16px 0;
+  }
+}
+
+@media (max-width: 360px) {
+  .brand-badge {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) and (orientation: portrait) {
   .place-sheet {
     left: 0;
     right: 0;
@@ -836,12 +932,134 @@ body,
     width: 100%;
     max-width: 100%;
     border-radius: 20px 20px 0 0;
-    padding: 15px 16px 18px;
     max-height: 45dvh;
-    overflow-y: auto;
   }
 
   .map-controls.has-sheet {
-    bottom: calc(45dvh + 10px);
+    bottom: calc(var(--sheet-h, 45dvh) + 10px);
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .place-sheet {
+    left: calc(10px + env(safe-area-inset-left));
+    bottom: 10px;
+    width: 320px;
+    max-height: calc(100dvh - 74px);
+  }
+}
+
+/* ── PHONE LANDMARKS: readable size at every zoom (sizes match declutter.ts) ─ */
+.km-badge {
+  transform: scale(1);
+}
+
+.is-compact .km-badge {
+  transform: scale(var(--icon-scale, 1));
+}
+
+/* Routes stay thick enough to follow when the whole route is in view */
+.is-compact .route-glow {
+  stroke-width: max(19px, calc(11px * var(--icon-scale, 1)));
+}
+
+.is-compact .route-core {
+  stroke-width: max(8.5px, calc(6px * var(--icon-scale, 1)));
+}
+
+.is-compact .route-flow-dash {
+  stroke-width: max(3.5px, calc(2px * var(--icon-scale, 1)));
+}
+
+.is-compact .route-alt {
+  stroke-width: max(9px, calc(4px * var(--icon-scale, 1)));
+}
+
+/* The foot of the artwork stays exactly on the road at every zoom */
+.is-compact .landmark {
+  transform-origin: 0 0;
+  transform: scale(var(--icon-scale, 1)) translate(-50%, -82%);
+}
+
+.is-compact .landmark .landmark-art {
+  width: 52px;
+  height: 52px;
+}
+
+.is-compact .landmark.tier-destination .landmark-art {
+  width: 84px;
+  height: 84px;
+}
+
+.is-compact .landmark.tier-hub .landmark-art {
+  width: 60px;
+  height: 60px;
+}
+
+.is-compact .landmark.tier-junction .landmark-art {
+  width: 42px;
+  height: 42px;
+}
+
+.is-compact .landmark-label {
+  position: absolute;
+  top: 100%;
+  margin-top: -4px;
+  padding: 3px 9px;
+  box-shadow: none;
+}
+
+.is-compact .landmark.is-destination .landmark-label {
+  font-size: 0.95rem;
+  padding: 3px 10px;
+}
+
+.is-compact .landmark.no-label .landmark-label,
+.is-compact .landmark.is-dot .landmark-art {
+  display: none;
+}
+
+.is-compact .landmark.is-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 3px solid var(--accent);
+  background: var(--surface);
+  transform: scale(var(--icon-scale, 1)) translate(-50%, -50%);
+}
+
+/* ── LIGHTER EFFECTS: touch screens and people who prefer less motion ─────── */
+@media (pointer: coarse), (prefers-reduced-motion: reduce) {
+  .landmark-art {
+    animation: none;
+  }
+
+  .iso-svg,
+  :root[data-theme='dark'] .landmark .iso-svg {
+    filter: none !important;
+  }
+
+  .map-clouds {
+    display: none;
+  }
+
+  .route-glow {
+    filter: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .route-flow-dash,
+  .landmark-art.tap-jump,
+  .fx-ring {
+    animation: none;
+  }
+
+  .fx-ring {
+    display: none;
+  }
+
+  .map-world {
+    transition: none !important;
   }
 }

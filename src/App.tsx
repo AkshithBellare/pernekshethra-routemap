@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, Moon, Sun, Volume2, VolumeX } from 'lucide-react';
+import { ChevronLeft, Maximize2, Moon, Sun, Volume2, VolumeX } from 'lucide-react';
 import { DESTINATION_ID } from './data/nodes';
 import { findRoutesToPerne } from './utils/pathfinding';
 import {
@@ -11,6 +11,14 @@ import {
   playCloseSoft,
 } from './utils/sounds';
 import { RouteMap } from './components/RouteMap';
+
+const params = new URLSearchParams(window.location.search);
+/** The contact page shows the map in an iframe with ?embed=1 */
+const EMBEDDED = params.has('embed');
+if (EMBEDDED) document.documentElement.dataset.embedded = '';
+/** Set when built into pernekshetra.com (npm run build:site) */
+const ON_SITE = import.meta.env.BASE_URL.startsWith('/contactus/');
+const CONTACT_URL = ON_SITE ? '/contactus/' : 'https://pernekshetra.com/contactus/';
 
 export const App: React.FC = () => {
   const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
@@ -77,17 +85,23 @@ export const App: React.FC = () => {
   return (
     <div className="app-fullscreen">
       <header className="map-topbar">
-        <a
-          href="https://pernekshetra.com/contactus/"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="back-pill"
-          title="Back to Perne Kshetra website"
-        >
-          <ChevronLeft size={16} />
-          <span className="brand-name">Perne Kshetra</span>
-          <span className="brand-badge">Route Map</span>
-        </a>
+        {EMBEDDED ? (
+          <a
+            href={window.location.pathname}
+            target="_top"
+            className="back-pill"
+            title="Open the route map in full screen"
+          >
+            <Maximize2 size={15} />
+            <span>Full screen</span>
+          </a>
+        ) : (
+          <a href={CONTACT_URL} className="back-pill" title="Back to the contact page">
+            <ChevronLeft size={16} />
+            <span className="brand-name">Perne Kshetra</span>
+            <span className="brand-badge">Route Map</span>
+          </a>
+        )}
 
         <div className="topbar-actions">
           <button
@@ -113,6 +127,7 @@ export const App: React.FC = () => {
       </header>
 
       <RouteMap
+        embedded={EMBEDDED}
         activeNodeId={activeNodeId}
         routes={routes}
         selectedRouteIndex={selectedRouteIndex}
